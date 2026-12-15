@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>量化研究前沿测试源</title>
+    <link>https://mp.weixin.qq.com/</link>
+    <description>we-mp-rss sample fixture</description>
+
+    <item>
+      <title>基于微观订单流失衡与动态波动率路由的A股择时实证研究</title>
+      <link>http://mp.weixin.qq.com/s?__biz=MzA5OTk5OTk5OQ==&amp;mid=2650001001&amp;idx=1&amp;sn=abcdef123456&amp;chksm=999999&amp;scene=21#rd</link>
+      <guid>wechat-item-1</guid>
+      <author>Mist Quant Lab</author>
+      <pubDate>Tue, 15 Dec 2026 01:00:00 GMT</pubDate>
+      <content:encoded><![CDATA[
+        <div id="js_content">
+          <h2>一、研究背景与核心假设</h2>
+          <p>在A股市场中，传统固定百分比止损在宽幅震荡行情下容易遭遇洗盘假摔，导致组合夏普比率显著下降。本文提出一种结合微观订单流失衡与标的自身波动率中位数（MedTR60）的动态路由框架，并在2018至2026年全A股及宽基ETF样本外区间进行严格扣除印花税与万三佣金的因果回测。</p>
+          <p>实证结果表明，在完全杜绝前视偏差与Next-Bar撮合约束下，基于市场状态切换的动态离场范式相比静态阈值将最大回撤收窄了32%，同时保持年化超额收益稳健。下文详细拆解因子构造、样本外衰减检验以及容量敏感性分析。</p>
+          <img data-src="https://mmbiz.qpic.cn/mmbiz_png/demo_chart_01/640" alt="净值曲线" />
+          <p>此外，我们还对比了高换手隔夜反转策略在扣除真实流动性冲击成本后的表现，进一步验证了低换手结构信号在机构资金规模下的可执行优势。通过引入市场宽度背离作为仓位保护闸门，系统在极端流动性踩踏阶段实现了有效的尾部风险截断。</p>
+          <p>在参数敏感性测试中，我们将波动率回看窗口在40日至80日之间平滑扰动，策略样本外年化收益与卡玛比率均未出现悬崖式衰减，说明超额收益来源于真实的微观结构溢价而非过度拟合。</p>
+          <div id="js_pc_qr_code">扫码关注公众号</div>
+        </div>
+      ]]></content:encoded>
+    </item>
+
+    <item>
+      <title>基于微观订单流失衡与动态波动率路由的A股择时实证研究（重复追踪参数）</title>
+      <link>https://mp.weixin.qq.com/s?sn=abcdef123456&amp;idx=1&amp;mid=2650001001&amp;__biz=MzA5OTk5OTk5OQ==&amp;mpshare=1&amp;srcid=0101#wechat_redirect</link>
+      <guid>wechat-item-1-dup</guid>
+      <author>Mist Quant Lab</author>
+      <pubDate>Tue, 15 Dec 2026 01:05:00 GMT</pubDate>
+      <description><![CDATA[<p>Duplicate tracking URL should be deduplicated by canonical URL.</p>]]></description>
+    </item>
+
+    <item>
+      <title>转发福利｜年底抽奖赠书活动开启</title>
+      <link>https://mp.weixin.qq.com/s/PromoAdShortLink01?scene=38#rd</link>
+      <guid>wechat-item-2</guid>
+      <author>Mist Quant Lab</author>
+      <pubDate>Tue, 15 Dec 2026 02:00:00 GMT</pubDate>
+      <description><![CDATA[<p>点击转发朋友圈即可参与抽奖赠书活动，名额有限先到先得。</p>]]></description>
+    </item>
+
+    <item>
+      <title>今日盘面简讯</title>
+      <link>https://mp.weixin.qq.com/s/ShortNoteLink02</link>
+      <guid>wechat-item-3</guid>
+      <author>Mist Quant Lab</author>
+      <pubDate>Tue, 15 Dec 2026 02:30:00 GMT</pubDate>
+      <description><![CDATA[<p>今天大盘微涨，成交额略微放大，暂无深度研究内容。</p>]]></description>
+    </item>
+
+    <item>
+      <title>一年前的历史归档研究文章</title>
+      <link>https://mp.weixin.qq.com/s/OldArticleLink03</link>
+      <guid>wechat-item-4</guid>
+      <author>Mist Quant Lab</author>
+      <pubDate>Mon, 01 Dec 2025 02:30:00 GMT</pubDate>
+      <description><![CDATA[<p>这是一篇发布于窗口期之前的旧文章，应当被 since 时间窗过滤。</p>]]></description>
+    </item>
+  </channel>
+</rss>

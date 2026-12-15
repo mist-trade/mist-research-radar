@@ -1,0 +1,56 @@
+# Full-stack zero-residency Docker Compose layout for mist-research-radar
+# All services use restart: "no" and an isolated bridge network (mist-radar-network).
+# Orchestrated on-demand via scripts/run_daily.ps1 (Windows) or scripts/run_daily.sh (macOS/Linux).
+
+networks:
+  mist-radar-network:
+    name: mist-radar-network
+    driver: bridge
+
+services:
+  we-mp-rss:
+    image: ghcr.io/rachelos/we-mp-rss:latest
+    container_name: mist-radar-we-mp-rss
+    restart: "no"
+    mem_limit: 384m
+    cpus: "0.5"
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./data/we-mp-rss:/app/data
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - DB=sqlite:////app/data/we_mp_rss.db
+    networks:
+      - mist-radar-network
+
+  mist-radar:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mist-research-radar:local
+    container_name: mist-radar-runner
+    profiles: ["radar"]
+    restart: "no"
+    mem_limit: 1g
+    cpus: "1.0"
+    shm_size: "256m"
+    depends_on:
+      - we-mp-rss
+    env_file:
+      - .env
+    environment:
+      - WE_MP_RSS_BASE_URL=http://we-mp-rss:8001
+      - CONFIG_DIR=/app/config
+      - PROMPTS_DIR=/app/prompts
+      - DATA_DIR=/app/data
+      - TZ=${TZ:-Asia/Shanghai}
+    volumes:
+      - ./config:/app/config:ro
+      - ./prompts:/app/prompts:ro
+      - ./data:/app/data
+      # Uncomment below after creating credentials.json / token.json for Google Drive upload:
+      # - ./credentials.json:/app/credentials.json:ro
+      # - ./token.json:/app/token.json
+    networks:
+      - mist-radar-network

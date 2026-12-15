@@ -1,0 +1,29 @@
+# OpenRouter :free cross-vendor ordered fallback chain (strictly NO Meta models)
+# Copy to config/models.yaml if you want to customize locally.
+# The screener tries models sequentially and falls back on 429 / 5xx / timeout / invalid JSON.
+# Verified online via `uv run --no-sync mist-radar check-models`.
+
+timeout_seconds: 150
+temperature: 0.1
+max_tokens: 4096
+
+models:
+  - id: "nvidia/nemotron-3-ultra-550b-a55b:free"
+    vendor: "nvidia"
+    note: "Primary: 1M ctx flagship reasoning model"
+
+  - id: "google/gemma-4-31b-it:free"
+    vendor: "google"
+    note: "Fallback 1: 262k ctx cross-vendor instruction model"
+
+  - id: "recursive/flint-v1.1:free"
+    vendor: "recursive"
+    note: "Fallback 2: 262k ctx cross-vendor diversity"
+
+  - id: "z-ai/glm-5.3:free"
+    vendor: "z-ai"
+    note: "Fallback 3: 1M ctx strong Chinese financial comprehension"
+
+  - id: "nvidia/nemotron-3.5-lightning:free"
+    vendor: "nvidia"
+    note: "Fallback 4: 1M ctx fast safety net"

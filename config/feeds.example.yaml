@@ -1,0 +1,31 @@
+# Multi-source feed configuration example
+# Copy to config/feeds.yaml and replace with your actual RSS URLs / feed IDs.
+# Supported types:
+#   - wechat:      Served by local we-mp-rss (relative path or full URL)
+#   - generic_web: Reserved placeholder for v2 (disabled by default)
+#   - native_pdf:  Reserved placeholder for v2 (disabled by default)
+
+feeds:
+  - name: "quant-wechat-demo-a"
+    type: wechat
+    url: "/feed/MP_WXS_3000000001.rss"
+    enabled: true
+    tags: ["quant", "factor", "a-share"]
+
+  - name: "quant-wechat-demo-b"
+    type: wechat
+    url: "/feed/MP_WXS_3000000002.rss"
+    enabled: true
+    tags: ["macro", "cta", "volatility"]
+
+  - name: "generic-web-placeholder"
+    type: generic_web
+    url: "https://example.com/research/rss.xml"
+    enabled: false
+    tags: ["blog", "v2-reserved"]
+
+  - name: "native-pdf-placeholder"
+    type: native_pdf
+    url: "https://example.com/papers/feed.xml"
+    enabled: false
+    tags: ["paper", "v2-reserved"]

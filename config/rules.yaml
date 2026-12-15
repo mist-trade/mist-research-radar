@@ -1,0 +1,32 @@
+# Zero-cost prefilter rules, time window, and operational sentinel thresholds
+
+# Time window: effective cutoff = max(start_date, now - lookback_days)
+start_date: "2026-01-01"
+lookback_days: 3
+
+# Zero-cost text prefilter (runs on cleaned plain-text Markdown before LLM call)
+prefilter:
+  min_char_count: 600
+  max_screening_input_chars: 12000
+  title_blacklist_regex:
+    - "(?i)(抽奖|福利|赠书|免费领|转发有礼|扫码领取)"
+    - "(?i)(招聘|实习生|诚聘|内推|校招|社招)"
+    - "(?i)(早报|晚报|午评|早评|盘前必读|今日要闻|财经日历)"
+    - "(?i)(会议邀请|直播预告|路演邀请|线上沙龙|训练营|课程报名)"
+    - "(?i)(停更通知|休假公告|声明|免责声明|账号迁移)"
+    - "(?i)(广告|推广|软文|商务合作)"
+  content_blacklist_regex: []
+
+# Operational sentinel thresholds
+sentinel:
+  # Alert via Feishu ops card if N consecutive runs ingest 0 new articles
+  # (typical symptom of expired we-mp-rss WeChat login cookie)
+  consecutive_empty_runs_threshold: 3
+  # Max acceptable ratio of failed feed fetches before triggering ops alert
+  alert_on_feed_errors: true
+  # Alert if every model in the fallback chain fails for any article
+  alert_on_all_models_failed: true
+
+# Screening pass threshold (extra guard on top of LLM PASS verdict)
+screening:
+  min_pass_score: 65

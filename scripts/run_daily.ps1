@@ -10,6 +10,7 @@
 param(
     [int]$ReadyTimeoutSeconds = 90,
     [int]$FetchWarmupSeconds = 20,
+    [switch]$SkipWait,
     [switch]$DryRun
 )
 
@@ -46,7 +47,7 @@ try {
         throw "Timed out waiting for we-mp-rss to become reachable."
     }
 
-    if ($FetchWarmupSeconds -gt 0) {
+    if (-not $SkipWait -and $FetchWarmupSeconds -gt 0) {
         Write-Host "[mist-radar] Waiting ${FetchWarmupSeconds}s for we-mp-rss feed refresh..."
         Start-Sleep -Seconds $FetchWarmupSeconds
     }

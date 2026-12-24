@@ -28,7 +28,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mist-research-radar:local
+    image: ${RADAR_IMAGE:-mist-research-radar:local}
     container_name: mist-radar-runner
     profiles: ["radar"]
     restart: "no"

@@ -15,7 +15,7 @@ services:
     mem_limit: 384m
     cpus: "0.5"
     ports:
-      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:${WE_MP_RSS_PORT:-8001}:8001"
     volumes:
       - ./data/we-mp-rss:/app/data
     environment:

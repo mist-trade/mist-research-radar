@@ -23,7 +23,12 @@ try {
 
     Write-Host ""
     Write-Host "============================================================"
-    Write-Host "  we-mp-rss Web UI: http://127.0.0.1:8001"
+    $rssPort = if ($env:WE_MP_RSS_PORT) { $env:WE_MP_RSS_PORT } else { "8001" }
+    if (Test-Path ".env") {
+        $m = Select-String -Path ".env" -Pattern "^WE_MP_RSS_PORT=(.+)$" | Select-Object -First 1
+        if ($m) { $rssPort = $m.Matches[0].Groups[1].Value.Trim() }
+    }
+    Write-Host "  we-mp-rss Web UI: http://127.0.0.1:$rssPort"
     Write-Host "  请打开浏览器扫码登录/续期公众号会话，确认抓取正常。"
     Write-Host "============================================================"
     Write-Host ""

@@ -19,8 +19,9 @@ from mist_radar.adapters import (
 )
 from mist_radar.cleaner import html_to_markdown, inline_wechat_images_async
 from mist_radar.config import FeedConfig, PrefilterRulesConfig
-from mist_radar.models import SourceType
+from mist_radar.models import Article, ScreenResult, ScreenVerdict, SourceType
 from mist_radar.prefilter import Prefilter
+from mist_radar.renderer import build_printable_html
 
 FIXTURE_RSS = Path(__file__).parent / "fixtures" / "sample_wechat_rss.xml"
 
@@ -130,3 +131,57 @@ def test_inline_wechat_images_compresses_to_base64() -> None:
     assert 'src="data:image/jpeg;base64,' in inlined
     assert "data-src=" not in inlined
     assert 'loading="lazy"' not in inlined
+
+
+def test_strip_hidden_wechat_inline_styles_and_dynamic_verdict_badge() -> None:
+    img = Image.new("RGB", (100, 100), (10, 100, 200))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"})
+
+    raw_html = (
+        '<div id="js_content" class="rich_media_content" style="visibility: hidden; opacity: 0; ">'
+        '<p style="visibility: hidden; opacity: 0; color: #333;">正文段落</p>'
+        '<p style="display: none;">追踪隐藏节点</p>'
+        '<img data-src="https://mmbiz.qpic.cn/demo/640" '
+        'style="visibility: hidden; opacity: 0; height: 0px; width: 676px;" />'
+        "</div>"
+    )
+
+    async def _run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            return await inline_wechat_images_async(raw_html, http_client=client)
+
+    inlined = asyncio.run(_run())
+    assert "visibility: hidden" not in inlined
+    assert "opacity: 0" not in inlined
+    assert "height: 0px" not in inlined
+    assert "color: #333" in inlined
+    assert "width: 676px" in inlined
+    assert "display: none" in inlined
+    assert 'src="data:image/jpeg;base64,' in inlined
+    assert "data-src=" not in inlined
+
+    article = Article(
+        article_id="art-vis-1",
+        source_name="test-source",
+        source_type=SourceType.WECHAT,
+        title="测试标题",
+        url="https://mp.weixin.qq.com/s/test",
+        canonical_url="https://mp.weixin.qq.com/s/test",
+    )
+    screen_res = ScreenResult(
+        verdict=ScreenVerdict.REJECT,
+        score=20,
+        category="噪声过滤",
+        one_line_summary="摘要",
+        reason="理由",
+    )
+    printable = build_printable_html(article, screen_res, inlined)
+    assert "visibility: visible !important;" in printable
+    assert "opacity: 1 !important;" in printable
+    assert "REJECT · 20分 · 噪声过滤" in printable
+    assert "PASS · 20分" not in printable

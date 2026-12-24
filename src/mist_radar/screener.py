@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+import ssl
 import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 from pydantic import ValidationError
 
 from mist_radar.config import AppSettings, ModelsFileConfig
@@ -19,6 +20,33 @@ from mist_radar.models import Article, ScreenResult, ScreenVerdict
 logger = logging.getLogger(__name__)
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_CONNECT_RETRY_BACKOFF_SECONDS = 1.5
+
+
+def _is_connection_or_tls_error(exc: BaseException) -> bool:
+    """Return True for transient network/TLS handshake errors worth one retry."""
+    if isinstance(exc, APITimeoutError):
+        return False
+    seen: set[int] = set()
+    curr: BaseException | None = exc
+    while curr is not None and id(curr) not in seen:
+        seen.add(id(curr))
+        if isinstance(curr, (APIConnectionError, httpx.ConnectError, ssl.SSLError)):
+            return True
+        curr = curr.__cause__ or curr.__context__
+    return False
+
+
+def _get_message_field_length(message: Any, field_name: str) -> int:
+    """Safely measure optional reasoning field length on OpenAI SDK Message or stub."""
+    value = getattr(message, field_name, None)
+    if value is None:
+        extra = getattr(message, "model_extra", None)
+        if isinstance(extra, dict):
+            value = extra.get(field_name)
+    if value is None:
+        return 0
+    return len(value) if isinstance(value, str) else len(str(value))
 
 
 class ScreeningError(RuntimeError):
@@ -149,12 +177,22 @@ class OpenRouterScreener:
             api_key=self.settings.openrouter_api_key,
             base_url=self.settings.openrouter_base_url,
             timeout=self.models_cfg.timeout_seconds,
+            max_retries=0,
             default_headers={
                 "HTTP-Referer": self.settings.openrouter_http_referer,
                 "X-Title": self.settings.openrouter_app_title,
             },
         )
         return self._client
+
+    def _build_extra_body(self) -> dict[str, Any] | None:
+        effort = self.models_cfg.reasoning_effort
+        if effort is None:
+            return None
+        normalized = effort.strip()
+        if not normalized or normalized.lower() == "none":
+            return None
+        return {"reasoning": {"effort": normalized}}
 
     def _build_messages(self, article: Article, markdown_text: str) -> list[dict[str, str]]:
         system_parts = [self.screening_prompt.strip()]
@@ -184,41 +222,77 @@ class OpenRouterScreener:
 
         client = self._get_client()
         messages = self._build_messages(article, markdown_text)
+        extra_body = self._build_extra_body()
         errors: list[str] = []
 
         for model_entry in self.models_cfg.models:
             model_id = model_entry.id
-            try:
-                response = client.chat.completions.create(
-                    model=model_id,
-                    messages=messages,  # type: ignore[arg-type]
-                    temperature=self.models_cfg.temperature,
-                    max_tokens=self.models_cfg.max_tokens,
-                )
-                content = ""
-                if response.choices and response.choices[0].message.content:
-                    content = response.choices[0].message.content
+            request_kwargs: dict[str, Any] = {
+                "model": model_id,
+                "messages": messages,
+                "temperature": self.models_cfg.temperature,
+                "max_tokens": self.models_cfg.max_tokens,
+            }
+            if extra_body is not None:
+                request_kwargs["extra_body"] = extra_body
 
-                payload = extract_json_object(content)
-                result = ScreenResult.model_validate(payload)
-                result.model_used = model_id
+            for attempt in range(2):
+                try:
+                    response = client.chat.completions.create(**request_kwargs)
+                    content = ""
+                    choice = response.choices[0] if response.choices else None
+                    if choice is not None and choice.message.content:
+                        content = choice.message.content
 
-                if result.verdict == ScreenVerdict.PASS and result.score < self.min_pass_score:
-                    result.verdict = ScreenVerdict.REJECT
-                    result.reason = (
-                        f"{result.reason} [Score {result.score} < min_pass_score "
-                        f"{self.min_pass_score}]"
-                    ).strip()
+                    if not content.strip():
+                        finish_reason = getattr(choice, "finish_reason", None)
+                        usage = getattr(response, "usage", None)
+                        msg_obj = getattr(choice, "message", None)
+                        reasoning_len = _get_message_field_length(msg_obj, "reasoning")
+                        reasoning_content_len = _get_message_field_length(
+                            msg_obj, "reasoning_content"
+                        )
+                        logger.warning(
+                            "Empty LLM content from %s: finish_reason=%r usage=%r "
+                            "reasoning_len=%d reasoning_content_len=%d",
+                            model_id,
+                            finish_reason,
+                            usage,
+                            reasoning_len,
+                            reasoning_content_len,
+                        )
 
-                return result
-            except (ValueError, ValidationError) as exc:
-                msg = f"{model_id}: parse/validation error: {exc}"
-                logger.warning("Screening fallback triggered (%s)", msg)
-                errors.append(msg)
-            except Exception as exc:  # noqa: BLE001
-                msg = f"{model_id}: API error: {exc}"
-                logger.warning("Screening fallback triggered (%s)", msg)
-                errors.append(msg)
+                    payload = extract_json_object(content)
+                    result = ScreenResult.model_validate(payload)
+                    result.model_used = model_id
+
+                    if result.verdict == ScreenVerdict.PASS and result.score < self.min_pass_score:
+                        result.verdict = ScreenVerdict.REJECT
+                        result.reason = (
+                            f"{result.reason} [Score {result.score} < min_pass_score "
+                            f"{self.min_pass_score}]"
+                        ).strip()
+
+                    return result
+                except (ValueError, ValidationError) as exc:
+                    msg = f"{model_id}: parse/validation error: {exc}"
+                    logger.warning("Screening fallback triggered (%s)", msg)
+                    errors.append(msg)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    if attempt == 0 and _is_connection_or_tls_error(exc):
+                        logger.warning(
+                            "Transient connection/TLS error on %s (%s); retrying once in %.1fs",
+                            model_id,
+                            exc,
+                            _CONNECT_RETRY_BACKOFF_SECONDS,
+                        )
+                        time.sleep(_CONNECT_RETRY_BACKOFF_SECONDS)
+                        continue
+                    msg = f"{model_id}: API error: {exc}"
+                    logger.warning("Screening fallback triggered (%s)", msg)
+                    errors.append(msg)
+                    break
 
         raise ScreeningError("All configured models failed: " + " | ".join(errors))
 

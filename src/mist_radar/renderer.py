@@ -36,6 +36,7 @@ def build_printable_html(
     )
     esc_url = html.escape(article.canonical_url)
     esc_category = html.escape(screen_result.category)
+    esc_verdict = html.escape(screen_result.verdict.value)
     esc_summary = html.escape(screen_result.one_line_summary)
     esc_reason = html.escape(screen_result.reason)
     esc_model = html.escape(screen_result.model_used or "unknown")
@@ -126,6 +127,13 @@ def build_printable_html(
     .article-body {{
       font-size: 10.5pt;
     }}
+    #js_content,
+    .rich_media_content,
+    .article-body,
+    .article-body img {{
+      visibility: visible !important;
+      opacity: 1 !important;
+    }}
     .article-body img {{
       max-width: 100% !important;
       height: auto !important;
@@ -169,7 +177,7 @@ def build_printable_html(
   <section class="meta-card">
     <h1 class="meta-title">{esc_title}</h1>
     <div class="meta-grid">
-      <span class="badge">PASS · {screen_result.score}分 · {esc_category}</span>
+      <span class="badge">{esc_verdict} · {screen_result.score}分 · {esc_category}</span>
       <span>来源：{esc_source}</span>
       <span>作者：{esc_author}</span>
       <span>发布：{esc_pub}</span>

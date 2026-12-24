@@ -45,6 +45,72 @@ def _strip_noise(soup: BeautifulSoup) -> None:
             node.decompose()
 
 
+_ZERO_VALUE_RE = re.compile(r"^0+(?:\.0+)?(?:px|%|em|rem|pt)?$", re.IGNORECASE)
+
+
+def _filter_inline_style(
+    style_text: str,
+    *,
+    strip_visibility: bool = True,
+    strip_zero_opacity: bool = True,
+    strip_zero_height: bool = False,
+) -> str:
+    kept: list[str] = []
+    for raw_decl in style_text.split(";"):
+        decl = raw_decl.strip()
+        if not decl or ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        prop_l = prop.strip().lower()
+        val_l = val.strip().lower().replace("!important", "").strip()
+
+        if strip_visibility and prop_l == "visibility" and val_l in {"hidden", "collapse"}:
+            continue
+        if strip_zero_opacity and prop_l == "opacity" and _ZERO_VALUE_RE.match(val_l):
+            continue
+        if strip_zero_height and prop_l == "height" and _ZERO_VALUE_RE.match(val_l):
+            continue
+        kept.append(decl)
+    return "; ".join(kept)
+
+
+def _strip_hidden_inline_styles(soup: BeautifulSoup) -> None:
+    """Remove WeChat visibility:hidden / opacity:0 styles while preserving display:none."""
+    for tag in soup.find_all(style=True):
+        if not isinstance(tag, Tag):
+            continue
+        style_attr = tag.get("style")
+        if not isinstance(style_attr, str) or not style_attr.strip():
+            continue
+        cleaned = _filter_inline_style(
+            style_attr,
+            strip_visibility=True,
+            strip_zero_opacity=True,
+            strip_zero_height=(tag.name.lower() == "img"),
+        )
+        if cleaned:
+            tag["style"] = cleaned
+        elif "style" in tag.attrs:
+            del tag.attrs["style"]
+
+
+def _sanitize_img_inline_style(tag: Tag) -> None:
+    """Ensure inlined images cannot stay invisible or collapsed due to inline style."""
+    style_attr = tag.get("style")
+    if not isinstance(style_attr, str) or not style_attr.strip():
+        return
+    cleaned = _filter_inline_style(
+        style_attr,
+        strip_visibility=True,
+        strip_zero_opacity=True,
+        strip_zero_height=True,
+    )
+    if cleaned:
+        tag["style"] = cleaned
+    elif "style" in tag.attrs:
+        del tag.attrs["style"]
+
+
 def _render_node_to_md(node: PageElement) -> str:
     if isinstance(node, NavigableString):
         return str(node)
@@ -173,6 +239,7 @@ async def inline_wechat_images_async(
 
     soup = BeautifulSoup(html, "html.parser")
     _strip_noise(soup)
+    _strip_hidden_inline_styles(soup)
 
     img_tags: list[Tag] = list(soup.find_all("img"))
     if not img_tags:
@@ -221,6 +288,7 @@ async def inline_wechat_images_async(
             continue
         for tag in url_to_tags[url]:
             tag["src"] = data_uri
+            _sanitize_img_inline_style(tag)
             for lazy_attr in ("data-src", "data-original", "loading"):
                 if lazy_attr in tag.attrs:
                     del tag.attrs[lazy_attr]

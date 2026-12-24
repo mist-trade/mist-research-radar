@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from openai import APIConnectionError, APITimeoutError
 from pydantic import ValidationError
 
 from mist_radar.config import AppSettings, ModelEntry, ModelsFileConfig
@@ -58,13 +60,19 @@ class _FakeCompletions:
     def __init__(self, responses: dict[str, Any]) -> None:
         self._responses = responses
         self.called_models: list[str] = []
+        self.call_kwargs: list[dict[str, Any]] = []
 
     def create(self, **kwargs: Any) -> Any:
         model = str(kwargs["model"])
         self.called_models.append(model)
+        self.call_kwargs.append(kwargs)
         outcome = self._responses[model]
+        if isinstance(outcome, list):
+            outcome = outcome.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
+        if isinstance(outcome, SimpleNamespace):
+            return outcome
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=outcome))]
         )
@@ -214,3 +222,142 @@ def test_check_models_catalog_and_live() -> None:
     )
     live_res = live_screener.check_models(live=True)
     assert [r.ok for r in live_res] == [True, False]
+
+
+def test_screener_reasoning_effort_passthrough() -> None:
+    valid_json = (
+        '{"verdict": "PASS", "score": 82, "category": "资产配置", '
+        '"one_line_summary": "ETF波动率目标配置", "key_insights": ["无杠杆"], "reason": "白盒"}'
+    )
+    model_id = "nvidia/nemotron-3.5-lightning:free"
+
+    # Default ("low") sends extra_body.reasoning.effort
+    default_cfg = ModelsFileConfig(models=[ModelEntry(id=model_id, vendor="nvidia")])
+    client_default = _FakeOpenAIClient({model_id: valid_json})
+    OpenRouterScreener(
+        AppSettings(openrouter_api_key="sk-test"),
+        default_cfg,
+        screening_prompt="sys",
+        client=client_default,  # type: ignore[arg-type]
+    ).screen(_make_article(), "正文")
+    assert client_default.completions.call_kwargs[0]["extra_body"] == {
+        "reasoning": {"effort": "low"}
+    }
+
+    # "none" and None omit extra_body
+    for effort in ("none", None):
+        cfg = ModelsFileConfig(
+            reasoning_effort=effort,
+            models=[ModelEntry(id=model_id, vendor="nvidia")],
+        )
+        client_omit = _FakeOpenAIClient({model_id: valid_json})
+        OpenRouterScreener(
+            AppSettings(openrouter_api_key="sk-test"),
+            cfg,
+            screening_prompt="sys",
+            client=client_omit,  # type: ignore[arg-type]
+        ).screen(_make_article(), "正文")
+        assert "extra_body" not in client_omit.completions.call_kwargs[0]
+
+
+def test_screener_single_retry_on_connection_error_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("mist_radar.screener.time.sleep", lambda s: sleeps.append(s))
+
+    req = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    conn_err = APIConnectionError(request=req)
+    timeout_err = APITimeoutError(request=req)
+    valid_json = (
+        '{"verdict": "PASS", "score": 80, "category": "择时风控", '
+        '"one_line_summary": "ok", "key_insights": [], "reason": "ok"}'
+    )
+
+    models_cfg = ModelsFileConfig(
+        models=[
+            ModelEntry(id="model/retry-ok:free", vendor="v1"),
+            ModelEntry(id="model/fallback:free", vendor="v2"),
+        ]
+    )
+    # First model hits transient APIConnectionError once, succeeds on retry
+    client_retry_ok = _FakeOpenAIClient(
+        {"model/retry-ok:free": [conn_err, valid_json], "model/fallback:free": valid_json}
+    )
+    res = OpenRouterScreener(
+        AppSettings(openrouter_api_key="sk-test"),
+        models_cfg,
+        screening_prompt="sys",
+        client=client_retry_ok,  # type: ignore[arg-type]
+    ).screen(_make_article(), "正文")
+    assert res.model_used == "model/retry-ok:free"
+    assert client_retry_ok.completions.called_models == [
+        "model/retry-ok:free",
+        "model/retry-ok:free",
+    ]
+    assert len(sleeps) == 1
+    assert 1.0 <= sleeps[0] <= 2.0
+
+    # Timeout should NOT retry on same model; immediately fall back
+    sleeps.clear()
+    client_timeout = _FakeOpenAIClient(
+        {"model/retry-ok:free": timeout_err, "model/fallback:free": valid_json}
+    )
+    res2 = OpenRouterScreener(
+        AppSettings(openrouter_api_key="sk-test"),
+        models_cfg,
+        screening_prompt="sys",
+        client=client_timeout,  # type: ignore[arg-type]
+    ).screen(_make_article(), "正文")
+    assert res2.model_used == "model/fallback:free"
+    assert client_timeout.completions.called_models == [
+        "model/retry-ok:free",
+        "model/fallback:free",
+    ]
+    assert sleeps == []
+
+
+def test_screener_empty_content_logs_diagnostics_and_falls_back(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    empty_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="length",
+                message=SimpleNamespace(
+                    content="",
+                    reasoning="x" * 123,
+                    reasoning_content="y" * 45,
+                ),
+            )
+        ],
+        usage={"prompt_tokens": 100, "completion_tokens": 4096},
+    )
+    valid_json = (
+        '{"verdict": "PASS", "score": 78, "category": "ETF轮动", '
+        '"one_line_summary": "ok", "key_insights": [], "reason": "ok"}'
+    )
+    models_cfg = ModelsFileConfig(
+        models=[
+            ModelEntry(id="model/empty:free", vendor="v1"),
+            ModelEntry(id="model/ok:free", vendor="v2"),
+        ]
+    )
+    fake_client = _FakeOpenAIClient(
+        {"model/empty:free": empty_response, "model/ok:free": valid_json}
+    )
+
+    with caplog.at_level(logging.WARNING, logger="mist_radar.screener"):
+        res = OpenRouterScreener(
+            AppSettings(openrouter_api_key="sk-test"),
+            models_cfg,
+            screening_prompt="sys",
+            client=fake_client,  # type: ignore[arg-type]
+        ).screen(_make_article(), "正文")
+
+    assert res.model_used == "model/ok:free"
+    assert fake_client.completions.called_models == ["model/empty:free", "model/ok:free"]
+    assert "finish_reason='length'" in caplog.text
+    assert "reasoning_len=123" in caplog.text
+    assert "reasoning_content_len=45" in caplog.text
+    assert "completion_tokens" in caplog.text

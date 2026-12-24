@@ -47,6 +47,7 @@ class ModelsFileConfig(BaseModel):
     timeout_seconds: float = Field(default=45.0, gt=0)
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_tokens: int = Field(default=900, gt=0)
+    reasoning_effort: str | None = "low"
     models: list[ModelEntry] = Field(default_factory=list)
 
 

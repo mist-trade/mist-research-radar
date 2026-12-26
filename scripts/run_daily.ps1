@@ -2,14 +2,14 @@
 .SYNOPSIS
     Windows daily zero-residency orchestration for mist-research-radar.
 .DESCRIPTION
-    Starts we-mp-rss, waits for HTTP readiness and feed sync grace window,
+    Starts local RSSHub (direct, no proxy), waits for /healthz readiness,
     runs mist-radar one-shot via `docker compose run --rm`, and ALWAYS tears down
     all containers in a finally block so zero containers stay resident.
 #>
 [CmdletBinding()]
 param(
-    [int]$ReadyTimeoutSeconds = 90,
-    [int]$FetchWarmupSeconds = 20,
+    [int]$ReadyTimeoutSeconds = 60,
+    [int]$FetchWarmupSeconds = 0,
     [switch]$SkipWait,
     [switch]$DryRun
 )
@@ -21,38 +21,48 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $ProjectRoot
 
 try {
-    Write-Host "[mist-radar] Starting we-mp-rss..."
-    docker compose up -d we-mp-rss
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to start we-mp-rss (exit code $LASTEXITCODE)."
+    $rsshubPort = "18200"
+    $envFile = Join-Path $ProjectRoot ".env"
+    if (Test-Path $envFile -PathType Leaf) {
+        $envRaw = Get-Content $envFile -Raw
+        if ($envRaw -match '(?m)^RSSHUB_PORT=(\d+)') {
+            $rsshubPort = $Matches[1]
+        }
     }
 
-    Write-Host "[mist-radar] Waiting for we-mp-rss on http://127.0.0.1:8001 (timeout: ${ReadyTimeoutSeconds}s)..."
+    Write-Host "[mist-radar] Starting rsshub (zero-proxy domestic feeds)..."
+    docker compose --profile radar up -d rsshub
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to start rsshub (exit code $LASTEXITCODE)."
+    }
+
+    $healthUrl = "http://127.0.0.1:${rsshubPort}/healthz"
+    Write-Host "[mist-radar] Waiting for rsshub on $healthUrl (timeout: ${ReadyTimeoutSeconds}s)..."
     $deadline = (Get-Date).AddSeconds($ReadyTimeoutSeconds)
     $ready = $false
     while ((Get-Date) -lt $deadline) {
         try {
-            $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8001/" -Method Get -TimeoutSec 5 -UseBasicParsing
-            if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500) {
+            $resp = Invoke-WebRequest -Uri $healthUrl -Method Get -TimeoutSec 5 -UseBasicParsing
+            if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) {
                 $ready = $true
                 break
             }
         }
         catch {
-            Start-Sleep -Seconds 3
+            Start-Sleep -Seconds 2
         }
     }
 
     if (-not $ready) {
-        throw "Timed out waiting for we-mp-rss to become reachable."
+        throw "Timed out waiting for rsshub to become reachable on $healthUrl."
     }
 
     if (-not $SkipWait -and $FetchWarmupSeconds -gt 0) {
-        Write-Host "[mist-radar] Waiting ${FetchWarmupSeconds}s for we-mp-rss feed refresh..."
+        Write-Host "[mist-radar] Waiting ${FetchWarmupSeconds}s warmup..."
         Start-Sleep -Seconds $FetchWarmupSeconds
     }
 
-    $radarArgs = @("compose", "--profile", "radar", "run", "--rm", "mist-radar", "run-once")
+    $radarArgs = @("compose", "--profile", "radar", "run", "--rm", "--no-deps", "mist-radar", "run-once")
     if ($DryRun) {
         $radarArgs += "--dry-run"
     }
@@ -67,6 +77,6 @@ try {
 }
 finally {
     Write-Host "[mist-radar] Tearing down all containers (zero-residency cleanup)..."
-    docker compose --profile radar down --remove-orphans
+    docker compose --profile radar --profile wechat down --remove-orphans
     Pop-Location
 }

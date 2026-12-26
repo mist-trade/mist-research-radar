@@ -8,14 +8,31 @@ networks:
     driver: bridge
 
 services:
+  rsshub:
+    image: ghcr.io/diygod/rsshub:latest
+    container_name: mist-radar-rsshub
+    profiles: ["radar"]
+    restart: "no"
+    mem_limit: 512m
+    cpus: "0.5"
+    ports:
+      - "127.0.0.1:${RSSHUB_PORT:-18200}:1200"
+    environment:
+      - NODE_ENV=production
+      - CACHE_TYPE=memory
+      - TZ=${TZ:-Asia/Shanghai}
+    networks:
+      - mist-radar-network
+
   we-mp-rss:
     image: ghcr.io/rachelos/we-mp-rss:latest
     container_name: mist-radar-we-mp-rss
+    profiles: ["wechat"]
     restart: "no"
     mem_limit: 384m
     cpus: "0.5"
     ports:
-      - "127.0.0.1:${WE_MP_RSS_PORT:-8001}:8001"
+      - "127.0.0.1:${WE_MP_RSS_PORT:-18001}:8001"
     volumes:
       - ./data/we-mp-rss:/app/data
     environment:
@@ -39,7 +56,7 @@ services:
     cpus: "1.0"
     shm_size: "256m"
     depends_on:
-      - we-mp-rss
+      - rsshub
     env_file:
       - .env
     environment:
@@ -48,6 +65,9 @@ services:
       - PROMPTS_DIR=/app/prompts
       - DATA_DIR=/app/data
       - TZ=${TZ:-Asia/Shanghai}
+      - HTTP_PROXY=${RADAR_HTTP_PROXY:-http://http.docker.internal:3128}
+      - HTTPS_PROXY=${RADAR_HTTPS_PROXY:-http://http.docker.internal:3128}
+      - NO_PROXY=${RADAR_NO_PROXY:-localhost,127.0.0.1,rsshub,we-mp-rss,host.docker.internal,.eastmoney.com,.dfcfw.com,.bigquant.com,open.feishu.cn,mp.weixin.qq.com,.qpic.cn}
     volumes:
       - ./config:/app/config:ro
       - ./prompts:/app/prompts:ro

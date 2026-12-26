@@ -3,12 +3,69 @@
 from __future__ import annotations
 
 import html
+import logging
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import httpx
 from playwright.sync_api import sync_playwright
 
+from mist_radar.cleaner import _GENERIC_IMAGE_HEADERS
 from mist_radar.models import Article, ScreenResult
+
+logger = logging.getLogger(__name__)
+
+_EASTMONEY_PDF_RE = re.compile(
+    r'https?://pdf\.dfcfw\.com/[^\s"\'<>\\]+\.pdf(?:\?[^\s"\'<>\\]*)?',
+    re.IGNORECASE,
+)
+
+
+def _is_eastmoney_report_url(url: str) -> bool:
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    return host == "data.eastmoney.com" and parts.path.startswith("/report/")
+
+
+def _is_http_url(url: str) -> bool:
+    return url.strip().lower().startswith(("http://", "https://"))
+
+
+def extract_eastmoney_pdf_url(
+    article_url: str,
+    body_html: str,
+    *,
+    timeout: float = 10.0,
+    http_client: httpx.Client | None = None,
+) -> str | None:
+    """Best-effort lookup of original pdf.dfcfw.com link for Eastmoney report pages.
+
+    Returns None when the body already contains a pdf.dfcfw.com link, when the URL
+    is not a data.eastmoney.com/report/ page, or on any extraction/network error.
+    """
+    if "pdf.dfcfw.com" in body_html.lower():
+        return None
+    target_url = article_url.strip()
+    if not target_url or not _is_eastmoney_report_url(target_url):
+        return None
+
+    try:
+        if http_client is not None:
+            resp = http_client.get(target_url, headers=_GENERIC_IMAGE_HEADERS, timeout=timeout)
+        else:
+            with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+                resp = client.get(target_url, headers=_GENERIC_IMAGE_HEADERS)
+        resp.raise_for_status()
+        normalized_text = resp.text.replace("\\/", "/")
+        for match in _EASTMONEY_PDF_RE.finditer(normalized_text):
+            candidate = match.group(0)
+            host = (urlsplit(candidate).hostname or "").lower().rstrip(".")
+            if host == "pdf.dfcfw.com":
+                return candidate
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Skipped Eastmoney PDF extraction for %s: %s", target_url, exc)
+    return None
 
 
 def safe_pdf_filename(article: Article, *, max_title_len: int = 48) -> str:
@@ -26,6 +83,8 @@ def build_printable_html(
     article: Article,
     screen_result: ScreenResult,
     body_html: str,
+    *,
+    original_pdf_url: str | None = None,
 ) -> str:
     """Assemble a self-contained A4 printable HTML document with a metadata header card."""
     esc_title = html.escape(article.title)
@@ -34,7 +93,17 @@ def build_printable_html(
     esc_pub = html.escape(
         article.published_at.strftime("%Y-%m-%d %H:%M UTC") if article.published_at else "未知"
     )
-    esc_url = html.escape(article.canonical_url)
+    raw_url = article.canonical_url.strip()
+    esc_url = html.escape(raw_url)
+    source_link_html = (
+        f'<a href="{esc_url}">{esc_url}</a>' if _is_http_url(raw_url) else esc_url
+    )
+    original_pdf_block = ""
+    if original_pdf_url and _is_http_url(original_pdf_url):
+        esc_pdf_url = html.escape(original_pdf_url.strip())
+        original_pdf_block = (
+            f'\n    <div class="meta-url">原版 PDF：<a href="{esc_pdf_url}">{esc_pdf_url}</a></div>'
+        )
     esc_category = html.escape(screen_result.category)
     esc_verdict = html.escape(screen_result.verdict.value)
     esc_summary = html.escape(screen_result.one_line_summary)
@@ -121,11 +190,29 @@ def build_printable_html(
     .meta-url {{
       font-size: 8pt;
       color: #64748b;
+      overflow-wrap: anywhere;
       word-break: break-all;
       margin-top: 6px;
     }}
+    .meta-url a {{
+      color: #2563eb;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      overflow-wrap: anywhere;
+      word-break: break-all;
+    }}
     .article-body {{
       font-size: 10.5pt;
+    }}
+    .article-body a {{
+      color: #2563eb;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      visibility: visible !important;
+      opacity: 1 !important;
+      pointer-events: auto !important;
     }}
     #js_content,
     .rich_media_content,
@@ -186,7 +273,7 @@ def build_printable_html(
     <div class="meta-summary"><strong>一句话摘要：</strong>{esc_summary}</div>
     {insights_block}
     <div class="meta-summary"><strong>放行理由：</strong>{esc_reason}</div>
-    <div class="meta-url">原文链接：{esc_url}</div>
+    <div class="meta-url">原文链接：{source_link_html}</div>{original_pdf_block}
   </section>
   <article class="article-body">
     {body_html}
@@ -211,7 +298,13 @@ class PdfRenderer:
         output_path: Path,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        full_html = build_printable_html(article, screen_result, inlined_html)
+        original_pdf_url = extract_eastmoney_pdf_url(article.url, inlined_html)
+        full_html = build_printable_html(
+            article,
+            screen_result,
+            inlined_html,
+            original_pdf_url=original_pdf_url,
+        )
 
         launch_kwargs: dict[str, object] = {"headless": True}
         if self.playwright_channel:

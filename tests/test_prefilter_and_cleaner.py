@@ -21,7 +21,7 @@ from mist_radar.cleaner import html_to_markdown, inline_wechat_images_async
 from mist_radar.config import FeedConfig, PrefilterRulesConfig
 from mist_radar.models import Article, ScreenResult, ScreenVerdict, SourceType
 from mist_radar.prefilter import Prefilter
-from mist_radar.renderer import build_printable_html
+from mist_radar.renderer import build_printable_html, extract_eastmoney_pdf_url
 
 FIXTURE_RSS = Path(__file__).parent / "fixtures" / "sample_wechat_rss.xml"
 
@@ -185,3 +185,156 @@ def test_strip_hidden_wechat_inline_styles_and_dynamic_verdict_badge() -> None:
     assert "opacity: 1 !important;" in printable
     assert "REJECT · 20分 · 噪声过滤" in printable
     assert "PASS · 20分" not in printable
+
+
+def test_inline_images_uses_domain_scoped_headers() -> None:
+    img = Image.new("RGB", (60, 60), (40, 140, 200))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    seen_headers: dict[str, tuple[str | None, str | None]] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_headers[str(request.url)] = (
+            request.headers.get("referer"),
+            request.headers.get("user-agent"),
+        )
+        return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"})
+
+    raw_html = (
+        '<img src="https://mmbiz.qpic.cn/a.png" />'
+        '<img src="https://mp.weixin.qq.com/b.png" />'
+        '<img src="https://quantpedia.com/wp-content/uploads/c.png" />'
+        '<img src="https://alphaarchitect.com/images/d.png" />'
+        '<img src="https://bigquant.com/static/e.png" />'
+        '<img src="https://evilqpic.cn/f.png" />'
+    )
+
+    async def _run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            return await inline_wechat_images_async(raw_html, http_client=client)
+
+    inlined = asyncio.run(_run())
+    assert inlined.count('src="data:image/jpeg;base64,') == 6
+
+    for wechat_url in (
+        "https://mmbiz.qpic.cn/a.png",
+        "https://mp.weixin.qq.com/b.png",
+    ):
+        referer, ua = seen_headers[wechat_url]
+        assert referer == "https://mp.weixin.qq.com/"
+        assert ua and "Mozilla/5.0" in ua
+
+    for external_url in (
+        "https://quantpedia.com/wp-content/uploads/c.png",
+        "https://alphaarchitect.com/images/d.png",
+        "https://bigquant.com/static/e.png",
+        "https://evilqpic.cn/f.png",
+    ):
+        referer, ua = seen_headers[external_url]
+        assert referer is None
+        assert ua and "Mozilla/5.0" in ua
+
+
+def test_build_printable_html_renders_clickable_meta_url_and_body_link_styles() -> None:
+    long_url = (
+        "https://mp.weixin.qq.com/s?__biz=MzA%3D&mid=2650001&idx=1&sn="
+        + "a" * 80
+    )
+    article = Article(
+        article_id="art-link-1",
+        source_name="test-source",
+        source_type=SourceType.WECHAT,
+        title="超链接渲染测试",
+        url=long_url,
+        canonical_url=long_url,
+    )
+    screen_res = ScreenResult(
+        verdict=ScreenVerdict.PASS,
+        score=88,
+        category="因子研究",
+        one_line_summary="摘要",
+        reason="理由",
+    )
+    body_html = (
+        '<p>正文参考：<a href="https://quantpedia.com/strategies/demo/" '
+        'style="visibility:hidden;pointer-events:none;">策略原文</a></p>'
+    )
+    pdf_url = "https://pdf.dfcfw.com/pdf/H3_AP202612260001_1.pdf"
+
+    printable = build_printable_html(article, screen_res, body_html, original_pdf_url=pdf_url)
+    esc_long_url = long_url.replace("&", "&amp;")
+    expected_meta_link = (
+        f'<div class="meta-url">原文链接：<a href="{esc_long_url}">{esc_long_url}</a></div>'
+    )
+    assert expected_meta_link in printable
+    assert f'<div class="meta-url">原版 PDF：<a href="{pdf_url}">{pdf_url}</a></div>' in printable
+    assert ".meta-url a {" in printable
+    assert "overflow-wrap: anywhere;" in printable
+    assert "word-break: break-all;" in printable
+    assert ".article-body a {" in printable
+    assert "pointer-events: auto !important;" in printable
+    assert 'href="https://quantpedia.com/strategies/demo/"' in printable
+
+    # Non-http(s) canonical_url should not be emitted as a clickable href
+    unsafe_article = article.model_copy(update={"canonical_url": "javascript:alert(1)"})
+    unsafe_html = build_printable_html(unsafe_article, screen_res, body_html)
+    assert 'href="javascript:' not in unsafe_html
+    assert "原版 PDF：" not in unsafe_html
+
+
+def test_extract_eastmoney_pdf_url_behavior_and_silent_failure() -> None:
+    report_url = "https://data.eastmoney.com/report/zw_strategy.jshtml?encodeUrl=abc"
+    expected_pdf = "https://pdf.dfcfw.com/pdf/H3_AP202612260001_1.pdf"
+    calls: list[httpx.Request] = []
+
+    def _ok_handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        body = (
+            '<script>var initdata = {"attachUrl":"https:\\/\\/pdf.dfcfw.com'
+            '\\/pdf\\/H3_AP202612260001_1.pdf"};</script>'
+        )
+        return httpx.Response(200, text=body)
+
+    with httpx.Client(transport=httpx.MockTransport(_ok_handler)) as client:
+        # Already present in body -> skip network call
+        assert (
+            extract_eastmoney_pdf_url(
+                report_url,
+                f'<a href="{expected_pdf}">PDF</a>',
+                http_client=client,
+            )
+            is None
+        )
+        assert len(calls) == 0
+
+        # Non-eastmoney URL -> skip network call
+        assert (
+            extract_eastmoney_pdf_url(
+                "https://quantpedia.com/some-article/",
+                "<p>body</p>",
+                http_client=client,
+            )
+            is None
+        )
+        assert len(calls) == 0
+
+        # Eastmoney report URL without PDF in body -> extract using generic UA
+        extracted = extract_eastmoney_pdf_url(report_url, "<p>summary</p>", http_client=client)
+        assert extracted == expected_pdf
+        assert len(calls) == 1
+        assert calls[0].headers.get("referer") is None
+        assert calls[0].headers.get("user-agent") is not None
+
+    def _fail_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="server error")
+
+    with httpx.Client(transport=httpx.MockTransport(_fail_handler)) as client:
+        assert extract_eastmoney_pdf_url(report_url, "<p>summary</p>", http_client=client) is None
+
+    def _boom_handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("network down")
+
+    with httpx.Client(transport=httpx.MockTransport(_boom_handler)) as client:
+        assert extract_eastmoney_pdf_url(report_url, "<p>summary</p>", http_client=client) is None

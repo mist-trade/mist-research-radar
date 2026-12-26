@@ -8,6 +8,7 @@ import io
 import logging
 import re
 from collections.abc import Iterable
+from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -24,13 +25,29 @@ _NOISE_IDS_OR_CLASSES = (
     "rich_media_tool",
     "js_toobar3",
 )
+_DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 _WECHAT_HEADERS = {
     "Referer": "https://mp.weixin.qq.com/",
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
+    "User-Agent": _DEFAULT_USER_AGENT,
 }
+_GENERIC_IMAGE_HEADERS = {
+    "User-Agent": _DEFAULT_USER_AGENT,
+}
+_WECHAT_IMAGE_DOMAINS = ("qpic.cn", "weixin.qq.com")
+
+
+def _select_image_headers(url: str) -> dict[str, str]:
+    """Use WeChat Referer headers only for qpic.cn / weixin.qq.com hosts."""
+    hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if any(
+        hostname == domain or hostname.endswith(f".{domain}")
+        for domain in _WECHAT_IMAGE_DOMAINS
+    ):
+        return _WECHAT_HEADERS
+    return _GENERIC_IMAGE_HEADERS
 
 
 def _strip_noise(soup: BeautifulSoup) -> None:
@@ -262,7 +279,8 @@ async def inline_wechat_images_async(
     async def _fetch_one(client: httpx.AsyncClient, url: str) -> tuple[str, str | None]:
         async with semaphore:
             try:
-                resp = await client.get(url, headers=_WECHAT_HEADERS, timeout=timeout)
+                headers = _select_image_headers(url)
+                resp = await client.get(url, headers=headers, timeout=timeout)
                 resp.raise_for_status()
                 data_uri = _compress_image_to_data_uri(
                     resp.content,
